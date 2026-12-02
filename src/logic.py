@@ -7,7 +7,7 @@ import math
 import random
 import sys
 from typing import List, Optional, Set, Tuple, Union, Iterable, Dict, Iterator
-from typing import Callable
+from typing import Callable, cast
 
 import z3
 
@@ -744,11 +744,21 @@ def print_axioms(s : Solver) -> None:
         annotated_axiom_smtlib = f"(! {axiom_smtlib} :axiom true)"
         print(f"(define-fun axiom_{i} () Bool {annotated_axiom_smtlib})")
 
+def derived_definitions() -> List[Expr]:
+    """The definitions of the derived relations. mypyvy asserts them in every
+    state, and no transition may modify a derived relation, so the VMT has to
+    state them too: otherwise a derived relation is a state variable that no
+    rule constrains, i.e. a fresh value at every step."""
+    return [cast(Expr, r.derived_axiom) for r in syntax.the_program.derived_relations()
+            if r.derived_axiom is not None]
+
 def print_inits(s : Solver) -> None:
     prog = syntax.the_program
     t = s.get_translator(1)
     inits = prog.inits()
     init_conjuncts = [t.translate_expr(init.expr) for init in inits]
+    # derived relations hold in the initial state ...
+    init_conjuncts += [t.translate_expr(d) for d in derived_definitions()]
     init_formula = z3.And(*init_conjuncts)
     print(f"(define-fun init () Bool (! {init_formula.sexpr()} :init true))")
 
@@ -760,6 +770,10 @@ def print_transitions(s : Solver) -> None:
         transition_formula = t.translate_expr(transition.as_twostate_formula(prog.scope))
         annotated_transition_formula = f"(! {transition_formula.sexpr()} :action true)"
         print(f"(define-fun transition_{i} () Bool {annotated_transition_formula})")
+    # ... and in the post-state of every step (a conjunctive :trans constraint)
+    for i, d in enumerate(derived_definitions()):
+        derived_formula = t.translate_expr(syntax.New(d))
+        print(f"(define-fun derived_{i} () Bool (! {derived_formula.sexpr()} :trans true))")
 
 def has_safeties() -> bool:
     return any(inv.is_safety for inv in syntax.the_program.invs())
